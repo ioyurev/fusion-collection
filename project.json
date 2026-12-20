@@ -18,7 +18,8 @@
   ],
   "categories": [
     {
-      "name": "Fusion-Collection: документация и руководство",
+      "id": "docs",
+      "title": "Fusion-Collection: документация и руководство",
       "patterns": [
         "README.md",
         "AGENTS.md",
@@ -28,28 +29,40 @@
       ],
       "default": false,
       "description": "Описание приложения, история изменений, ролевые инструкции и лицензия GPLv3",
-      "tags": ["project", "docs"]
+      "tags": [
+        "project",
+        "docs"
+      ]
     },
     {
-      "name": "Fusion-Collection: ядро, драйверы ADAM и интерфейс (Qt / PySide6)",
+      "id": "app",
+      "title": "Fusion-Collection: ядро, драйверы ADAM и интерфейс (Qt / PySide6)",
       "patterns": [
         "fusion_collection/*.py"
       ],
       "default": false,
       "description": "Драйверы ADAM-4011/4021/4520, постоянный мониторинг, сессии записи .fus, менеджеры термопар и калибровок и GUI",
-      "tags": ["project", "programming"]
+      "tags": [
+        "project",
+        "programming"
+      ]
     },
     {
-      "name": "Fusion-Collection: тесты и утилиты",
+      "id": "tests",
+      "title": "Fusion-Collection: тесты",
       "patterns": [
         "tests/*.py"
       ],
       "default": false,
       "description": "Модульные тесты аппаратных контрактов, сессий и главного окна",
-      "tags": ["project", "programming"]
+      "tags": [
+        "project",
+        "tests"
+      ]
     },
     {
-      "name": "Fusion-Collection: сборка и среда",
+      "id": "build",
+      "title": "Fusion-Collection: сборка и среда",
       "patterns": [
         "pyproject.toml",
         "mypy.ini",
@@ -63,7 +76,10 @@
       ],
       "default": false,
       "description": "Конфигурация пакета uv, линтеров, vulture, pre-commit и скрипты сборки",
-      "tags": ["project", "config"]
+      "tags": [
+        "project",
+        "config"
+      ]
     }
   ]
 }
