@@ -1,52 +1,41 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from fusion_common import (
-    COLLECTION_ICON_BG,
-    FUS_EXT_FILTER,
     AdditivePolynomialCalibration,
     CalibrationSpec,
     IdentityCalibration,
     SensorSpec,
     make_vr_thermocouple,
     make_xa_thermocouple,
-    resolve_ui_icon,
-    show_fusion_about,
-    show_fusion_docs,
-    show_fusion_license,
-    show_fusion_logs,
 )
 from loguru import logger as log
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from fusion_collection.acquisition import AcquisitionLoop, LiveSample
+from fusion_collection.calibration_dialogs import CalibrationManagerDialog
 from fusion_collection.calibration_manager import (
     get_calibration_manager,
     get_thermocouple_manager,
 )
-from fusion_collection.config import APPDATA_PATH, CONFIG_PATH, config
+from fusion_collection.config import CONFIG_PATH, config
 from fusion_collection.dialogs import (
-    CalibrationManagerDialog,
     ConfigDialog,
     ModuleConfigWarningDialog,
     NewMeasurementDialog,
+    prompt_recover_session,
 )
 from fusion_collection.hardware import HardwareManager
-from fusion_collection.plotter import LivePlotPanel
+from fusion_collection.main_window_ui import MainWindowUi
 from fusion_collection.recovery import (
     find_pending_sessions,
-    pack_staging_dir_to_fus,
     prune_invalid_sessions,
-    remove_staging_dir,
 )
 from fusion_collection.session import MeasurementSession
 from fusion_collection.thermocouple_dialogs import ThermocoupleManagerDialog
+from fusion_collection.ui_helpers import CALIBRATION_TYPE_LABELS
 from fusion_collection.version import VERSION
-
-if TYPE_CHECKING:
-    from fusion_collection.recovery import PendingSession
 
 
 def _format_mm_ss(seconds: float) -> str:
@@ -68,7 +57,7 @@ def format_open_tc_warning(open_tc_1: bool, open_tc_2: bool) -> str:
     return ""
 
 
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(MainWindowUi):
     """Главное окно Fusion Collection с постоянным мониторингом в реальном времени."""
 
     def __init__(self) -> None:
@@ -87,7 +76,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_ui()
         self.acq_loop.sample_ready.connect(self._on_live_sample)
         self.acq_loop.error_occurred.connect(self._on_loop_error)
-        QtCore.QTimer.singleShot(50, self._startup_sequence)
+        self._startup_timer = QtCore.QTimer(self)
+        self._startup_timer.setSingleShot(True)
+        self._startup_timer.setInterval(50)
+        self._startup_timer.timeout.connect(self._startup_sequence)
+        self._startup_timer.start()
 
     def _resolve_sensor(self, name: str, fallback: SensorSpec) -> SensorSpec:
         mgr = get_thermocouple_manager()
@@ -138,275 +131,59 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _setup_menubar(self) -> None:
-        menubar = self.menuBar()
-        menubar.clear()
-        st = QtWidgets.QStyle.StandardPixmap
-        ti = QtGui.QIcon.ThemeIcon
-
-        menu_file = menubar.addMenu("Файл")
-        self.act_new = QtGui.QAction(
-            resolve_ui_icon(ti.DocumentNew, st.SP_FileIcon),
-            "Новое измерение",
-            self,
-        )
+        super()._setup_menubar()
         self.act_new.triggered.connect(self._start_new_measurement_dialog)
-        menu_file.addAction(self.act_new)
-
-        menu_settings = menubar.addMenu("Настройки")
-        act_cfg = QtGui.QAction(
-            resolve_ui_icon(ti.Computer, st.SP_ComputerIcon),
-            "Конфигурация стенда",
-            self,
-        )
-        act_tc = QtGui.QAction(
-            resolve_ui_icon(ti.DocumentProperties, st.SP_FileDialogDetailedView),
-            "Управление термопарами",
-            self,
-        )
-        act_cal = QtGui.QAction(
-            resolve_ui_icon(ti.ToolsCheckSpelling, st.SP_DialogApplyButton),
-            "Управление калибровками",
-            self,
-        )
-        act_cfg.triggered.connect(self._open_config_dialog)
-        act_tc.triggered.connect(self._open_tc_manager)
-        act_cal.triggered.connect(self._open_cal_manager)
-        menu_settings.addAction(act_cfg)
-        menu_settings.addAction(act_tc)
-        menu_settings.addAction(act_cal)
-
-        menu_help = menubar.addMenu("Справка")
-        act_docs = QtGui.QAction(
-            resolve_ui_icon(ti.HelpFaq, st.SP_DialogHelpButton),
-            "Руководство пользователя (F1)",
-            self,
-        )
-        act_docs.setShortcut(QtGui.QKeySequence("F1"))
-        act_docs.triggered.connect(
-            lambda: show_fusion_docs(
-                app_title="Fusion Collection",
-                package_name="fusion_collection",
-                icon_bg_color=COLLECTION_ICON_BG,
-                parent=self,
-            )
-        )
-        act_lic = QtGui.QAction(
-            resolve_ui_icon(ti.DialogInformation, st.SP_MessageBoxInformation),
-            "Лицензия GNU GPL v3.0",
-            self,
-        )
-        act_lic.triggered.connect(
-            lambda: show_fusion_license(
-                app_title="Fusion Collection",
-                icon_bg_color=COLLECTION_ICON_BG,
-                parent=self,
-            )
-        )
-        act_logs = QtGui.QAction(
-            resolve_ui_icon(ti.EditFind, st.SP_FileDialogInfoView),
-            "Журнал работы (логи) (F12)",
-            self,
-        )
-        act_logs.setShortcut(QtGui.QKeySequence("F12"))
-        act_logs.triggered.connect(
-            lambda: show_fusion_logs(
-                app_title="Fusion Collection",
-                appdata_path=APPDATA_PATH,
-                icon_bg_color=COLLECTION_ICON_BG,
-                parent=self,
-            )
-        )
-        menu_help.addAction(act_docs)
-        menu_help.addAction(act_lic)
-        menu_help.addAction(act_logs)
-        menu_help.addSeparator()
-        act_about = QtGui.QAction(
-            resolve_ui_icon(ti.HelpAbout, st.SP_MessageBoxInformation),
-            "О программе",
-            self,
-        )
-        act_about.triggered.connect(
-            lambda: show_fusion_about(
-                app_title="Fusion Collection",
-                version_str=VERSION,
-                description=(
-                    "Единое приложение сбора данных термического анализа "
-                    "(ВТА и ДТА) и управления нагревом печи."
-                ),
-                repo_slug="fusion-collection",
-                icon_bg_color=COLLECTION_ICON_BG,
-                zenodo_doi="10.5281/zenodo.24275001",
-                parent=self,
-            )
-        )
-        menu_help.addAction(act_about)
+        self.act_cfg.triggered.connect(self._open_config_dialog)
+        self.act_tc.triggered.connect(self._open_tc_manager)
+        self.act_cal.triggered.connect(self._open_cal_manager)
 
     def _build_ui(self) -> None:
-        mode_title = "ВТА" if config.mode == "vta" else "ДТА"
-        self.setWindowTitle(f"Fusion Collection — Режим {mode_title}")
-
-        old_central = self.centralWidget()
-        central = QtWidgets.QWidget()
-        self.setCentralWidget(central)
-        if old_central is not None:
-            old_central.deleteLater()
-        main_h = QtWidgets.QHBoxLayout(central)
-
-        left_panel = QtWidgets.QVBoxLayout()
-        self.lbl_warning = QtWidgets.QLabel("")
-        self.lbl_warning.setStyleSheet("color: #d35400; font-weight: bold;")
-        self.lbl_warning.hide()
-        left_panel.addWidget(self.lbl_warning)
-
-        live_group = QtWidgets.QGroupBox("Текущие показания")
-        live_form = QtWidgets.QFormLayout(live_group)
-        self.lbl_temp = QtWidgets.QLabel("<b>0.0 °C</b>")
-        self.lbl_heat_rate = QtWidgets.QLabel("+0.0 °C/мин")
-        self.lbl_t1 = QtWidgets.QLabel("0.000 мВ")
-        self.lbl_t2 = QtWidgets.QLabel("0.000 мВ")
-        self.lbl_dta = QtWidgets.QLabel("0.000 мВ")
-        self.lbl_out = QtWidgets.QLabel("0.000 В")
-        live_form.addRow("Температура:", self.lbl_temp)
-        live_form.addRow("Скорость dT/dt:", self.lbl_heat_rate)
-        live_form.addRow("Термопара 1:", self.lbl_t1)
-        if config.mode == "dta":
-            live_form.addRow("Термопара 2:", self.lbl_t2)
-            live_form.addRow("Сигнал ДТА:", self.lbl_dta)
-        else:
-            live_form.addRow("Выход печи:", self.lbl_out)
-        left_panel.addWidget(live_group)
-
-        tract_group = QtWidgets.QGroupBox("Измерительный тракт")
-        tract_form = QtWidgets.QFormLayout(tract_group)
-        self.lbl_tc1 = QtWidgets.QLabel(
+        self._build_ui_layout()
+        self.lbl_tc1.setText(
             self.session.sensor_t1.display_short_name
             if self.session.sensor_t1
             else config.thermocouple_t1
         )
-        self.lbl_tc2 = QtWidgets.QLabel(
+        self.lbl_tc2.setText(
             self.session.sensor_t2.display_short_name
             if self.session.sensor_t2
             else config.thermocouple_t2
         )
-        self.lbl_cjc = QtWidgets.QLabel("25.0 °C (0.000 мВ)")
-        self.lbl_rate = QtWidgets.QLabel("0.0 Гц")
-        tract_form.addRow("Тип термопары 1:", self.lbl_tc1)
-        if config.mode == "dta":
-            tract_form.addRow("Тип термопары 2:", self.lbl_tc2)
-        tract_form.addRow("Холодный спай:", self.lbl_cjc)
-        tract_form.addRow("Частота опроса:", self.lbl_rate)
-        left_panel.addWidget(tract_group)
-
-        cal_group = QtWidgets.QGroupBox("Калибровка температуры")
-        cal_form = QtWidgets.QFormLayout(cal_group)
-        self.lbl_cal_name = QtWidgets.QLabel("Выключена")
-        self.lbl_cal_type = QtWidgets.QLabel("—")
-        self.lbl_cal_range = QtWidgets.QLabel("—")
-        self.lbl_cal_stats = QtWidgets.QLabel("—")
-        self.lbl_cal_stats.setWordWrap(True)
-        cal_form.addRow("Профиль:", self.lbl_cal_name)
-        cal_form.addRow("Тип и реперы:", self.lbl_cal_type)
-        cal_form.addRow("Диапазон:", self.lbl_cal_range)
-        cal_form.addRow("Статистика:", self.lbl_cal_stats)
         self._update_calibration_labels()
-        left_panel.addWidget(cal_group)
-
-        if config.mode == "vta":
-            heat_group = QtWidgets.QGroupBox("Управление нагревом (ВТА)")
-            heat_layout = QtWidgets.QVBoxLayout(heat_group)
-            spd_row = QtWidgets.QHBoxLayout()
-            spd_row.addWidget(QtWidgets.QLabel("Скорость (мВ/с):"))
-            self.sb_speed = QtWidgets.QSpinBox()
-            self.sb_speed.setRange(-100, 100)
-            self.sb_speed.setValue(config.default_speed)
-            self.sb_speed.valueChanged.connect(self.acq_loop.heater.set_speed)
-            spd_row.addWidget(self.sb_speed)
-            heat_layout.addLayout(spd_row)
-
-            st = QtWidgets.QStyle.StandardPixmap
-            ti = QtGui.QIcon.ThemeIcon
-            self.btn_heat_on = QtWidgets.QPushButton(
-                resolve_ui_icon(ti.MediaPlaybackStart, st.SP_MediaPlay),
-                "Включить развёртку нагрева",
-            )
-            self.btn_heat_pause = QtWidgets.QPushButton(
-                resolve_ui_icon(ti.MediaPlaybackPause, st.SP_MediaPause),
-                "Пауза развёртки (0 мВ/с)",
-            )
-            self.btn_heat_reset = QtWidgets.QPushButton(
-                resolve_ui_icon(ti.MediaPlaybackStop, st.SP_MediaStop),
-                "Сбросить выход нагрева в 0 В",
-            )
-            self.btn_heat_on.clicked.connect(
-                lambda: self.acq_loop.heater.set_enabled(True)
-            )
-            self.btn_heat_pause.clicked.connect(lambda: self.sb_speed.setValue(0))
-            self.btn_heat_reset.clicked.connect(self._reset_heater)
-            heat_layout.addWidget(self.btn_heat_on)
-            heat_layout.addWidget(self.btn_heat_pause)
-            heat_layout.addWidget(self.btn_heat_reset)
-            left_panel.addWidget(heat_group)
-
-        rec_group = QtWidgets.QGroupBox("Запись измерения")
-        rec_vbox = QtWidgets.QVBoxLayout(rec_group)
-        rec_form = QtWidgets.QFormLayout()
-        sample_txt = (
+        self.lbl_sample.setText(
             f"<b>{self.session.sample}</b>"
             if self.session.reserved_path is not None
             else "—"
         )
-        self.lbl_sample = QtWidgets.QLabel(sample_txt)
-        self.lbl_file = QtWidgets.QLabel("—")
-        self.lbl_file.setOpenExternalLinks(False)
+        self.lbl_operator.setText(self.session.operator or config.operator)
         self.lbl_file.linkActivated.connect(self._open_reserved_file_folder)
         self._update_file_link_label()
-        self.lbl_operator = QtWidgets.QLabel(self.session.operator or config.operator)
-        self.lbl_time = QtWidgets.QLabel("00:00")
-        rec_form.addRow("Образец:", self.lbl_sample)
-        rec_form.addRow("Файл:", self.lbl_file)
-        rec_form.addRow("Оператор:", self.lbl_operator)
-        rec_form.addRow("Время записи:", self.lbl_time)
-        rec_vbox.addLayout(rec_form)
-
-        st = QtWidgets.QStyle.StandardPixmap
-        ti = QtGui.QIcon.ThemeIcon
-        rec_btns = QtWidgets.QHBoxLayout()
-        self.btn_rec_start = QtWidgets.QPushButton(
-            resolve_ui_icon(ti.MediaRecord, st.SP_MediaPlay),
-            "Старт записи",
-        )
+        self.btn_reconnect.clicked.connect(self._connect_and_start_monitoring)
+        self.btn_new_measurement.clicked.connect(self._start_new_measurement_dialog)
         self.btn_rec_start.setEnabled(
             self.session.reserved_path is not None
             and not self.session.recording_enabled
         )
-        self.btn_rec_start.setToolTip(
-            "Сначала создайте измерение в меню 'Файл -> Новое измерение'"
-        )
-        self.btn_rec_stop = QtWidgets.QPushButton(
-            resolve_ui_icon(ti.MediaPlaybackStop, st.SP_MediaStop),
-            "Стоп записи",
-        )
         self.btn_rec_stop.setEnabled(self.session.recording_enabled)
         self.btn_rec_start.clicked.connect(self._on_start_recording_clicked)
         self.btn_rec_stop.clicked.connect(self._on_stop_recording_clicked)
-        rec_btns.addWidget(self.btn_rec_start)
-        rec_btns.addWidget(self.btn_rec_stop)
-        rec_vbox.addLayout(rec_btns)
-        left_panel.addWidget(rec_group)
-        left_panel.addStretch()
-
-        self.plot_panel = LivePlotPanel(mode=config.mode, parent=self)
-
-        main_h.addLayout(left_panel, 0)
-        main_h.addWidget(self.plot_panel, 1)
+        if config.mode == "vta":
+            self.sb_speed.valueChanged.connect(self.acq_loop.heater.set_speed)
+            self.btn_heat_on.clicked.connect(self._start_heater_ramp)
+            self.btn_heat_pause.clicked.connect(self._pause_heater_ramp)
+            self.btn_heat_reset.clicked.connect(self._reset_heater)
+            self._refresh_heater_status()
+        self._refresh_recording_status()
+        self._sync_connection_banner()
 
     def _update_calibration_labels(self) -> None:
         cal = self.session.calibration_t1
         if isinstance(cal, AdditivePolynomialCalibration):
             self.lbl_cal_name.setText(f"<b>{cal.name or 'Без имени'}</b>")
-            self.lbl_cal_type.setText(
-                f"{cal.calibration_type} ({len(cal.standards)} реп.)"
+            type_label = CALIBRATION_TYPE_LABELS.get(
+                cal.calibration_type, str(cal.calibration_type)
             )
+            self.lbl_cal_type.setText(f"{type_label} ({len(cal.standards)} реп.)")
             rng = cal.valid_temp_range
             self.lbl_cal_range.setText(
                 f"{rng[0]:.1f} .. {rng[1]:.1f} °C" if rng else "—"  # noqa: MI001
@@ -445,9 +222,80 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtCore.QUrl.fromLocalFile(str(p.resolve().parent))
             )
 
-    def _reset_heater(self) -> None:
+    def _refresh_heater_status(self) -> None:
+        if config.mode != "vta":
+            return
+        heater = self.acq_loop.heater
+        if heater.enabled:
+            self.lbl_heat_status.setText("Состояние: ● Развёртка активна")
+            self.lbl_heat_status.setStyleSheet("color: #15803d; font-weight: bold;")
+        elif heater.output_v > 0.0:
+            self.lbl_heat_status.setText(
+                f"Состояние: Пауза (удержание {heater.output_v:.3f} В)"
+            )
+            self.lbl_heat_status.setStyleSheet("color: #b45309; font-weight: bold;")
+        else:
+            self.lbl_heat_status.setText("Состояние: Выключен (0.000 В)")
+            self.lbl_heat_status.setStyleSheet("font-weight: bold;")
+
+    def _refresh_recording_status(self) -> None:
+        if self.session.recording_enabled:
+            pts = len(self.session.time_list)
+            self.lbl_rec_status.setText(f"Статус: ● Идёт запись ({pts} т.)")
+            self.lbl_rec_status.setStyleSheet("color: #dc2626; font-weight: bold;")
+        elif self.session.reserved_path is not None:
+            self.lbl_rec_status.setText("Статус: Готово к записи")
+            self.lbl_rec_status.setStyleSheet("color: #0284c7; font-weight: bold;")
+        else:
+            self.lbl_rec_status.setText("Статус: Мониторинг")
+            self.lbl_rec_status.setStyleSheet("font-weight: bold;")
+
+    def _sync_connection_banner(self) -> None:
+        if config.is_test_mode:
+            self.lbl_conn_status.setText("Режим: Тестовая эмуляция")
+            self.lbl_conn_status.setStyleSheet("color: #0284c7; font-weight: bold;")
+            self.btn_reconnect.hide()
+        elif self.hardware.connected:
+            self.lbl_conn_status.setText(f"Подключено: {config.comport}")
+            self.lbl_conn_status.setStyleSheet("color: #15803d; font-weight: bold;")
+            self.btn_reconnect.hide()
+        else:
+            self.lbl_conn_status.setText("Нет связи с модулями ADAM")
+            self.lbl_conn_status.setStyleSheet("color: #dc2626; font-weight: bold;")
+            self.btn_reconnect.show()
+
+    def _start_heater_ramp(self) -> None:
+        self.acq_loop.heater.set_enabled(True)
+        self._refresh_heater_status()
+
+    def _pause_heater_ramp(self) -> None:
         self.acq_loop.heater.set_enabled(False)
-        self.acq_loop.heater.reset()
+        self._refresh_heater_status()
+
+    def _reset_heater(self) -> None:
+        heater = self.acq_loop.heater
+        if heater.enabled or heater.output_v > 0.0:
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+            box.setWindowTitle("Сброс выхода нагрева")
+            box.setText(
+                f"Сбросить управляющее напряжение нагревателя с {heater.output_v:.3f} В "
+                "в 0 В (безопасный минимум +0.001 В)?"
+            )
+            btn_reset = box.addButton(
+                "Сбросить в 0 В",
+                QtWidgets.QMessageBox.ButtonRole.DestructiveRole,
+            )
+            btn_cancel = box.addButton(
+                "Отмена", QtWidgets.QMessageBox.ButtonRole.RejectRole
+            )
+            box.setDefaultButton(btn_cancel)
+            box.exec()
+            if box.clickedButton() != btn_reset:
+                return
+        heater.set_enabled(False)
+        heater.reset()
+        self._refresh_heater_status()
 
     def _startup_sequence(self) -> None:
         self._check_pending_recovery()
@@ -458,108 +306,12 @@ class MainWindow(QtWidgets.QMainWindow):
         prune_invalid_sessions(active_dir=active_dir)
         pending_items = find_pending_sessions(active_dir=active_dir)
         for item in pending_items:
-            self._prompt_recover_session(item)
-
-    def _prompt_recover_session(self, pending: PendingSession) -> None:
-        box = QtWidgets.QMessageBox(self)
-        box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
-        box.setWindowTitle("Незавершённая запись измерения")
-        target_str = str(pending.target_path) if pending.target_path else "не указан"
-        box.setText(
-            "Обнаружена незавершённая запись измерения после предыдущего сеанса:\n"
-            f"• Образец: {pending.sample or '—'}\n"
-            f"• Оператор: {pending.operator or '—'}\n"
-            f"• Записано точек: {pending.row_count}\n"
-            f"• Целевой файл: {target_str}\n\n"
-            "Восстановить данные и сохранить их в файл .fus?"
-        )
-        btn_recover = box.addButton(
-            "Восстановить в .fus",
-            QtWidgets.QMessageBox.ButtonRole.AcceptRole,
-        )
-        btn_delete = box.addButton(
-            "Удалить запись",
-            QtWidgets.QMessageBox.ButtonRole.DestructiveRole,
-        )
-        box.addButton(
-            "Отложить",
-            QtWidgets.QMessageBox.ButtonRole.RejectRole,
-        )
-        box.exec()
-        clicked = box.clickedButton()
-
-        if clicked == btn_delete:
-            log.bind(
-                staging_dir=str(pending.staging_dir),
-                sample=pending.sample,
-                rows=pending.row_count,
-            ).info("User deleted pending recovery session")
-            remove_staging_dir(
-                pending.staging_dir,
-                remove_empty_target_stub=True,
-                target_path=pending.target_path,
-            )
-            return
-
-        if clicked != btn_recover:
-            return
-
-        dest = pending.target_path
-        need_prompt = (
-            dest is None
-            or not dest.parent.is_dir()
-            or (dest.is_file() and dest.stat().st_size > 1)
-        )
-        if need_prompt:
-            suggested = str(
-                dest
-                if dest is not None and dest.parent.is_dir()
-                else (config.last_save_dir / f"{pending.sample or 'recovered'}.fus")
-            )
-            fname, _ = QtWidgets.QFileDialog.getSaveFileName(  # noqa: PU001 — Qt QFileDialog API returns (path, filter)
-                self,
-                "Сохранить восстановленное измерение (.fus)",
-                suggested,
-                FUS_EXT_FILTER,
-            )
-            if not fname:
-                return
-            dest = Path(fname)
-            if dest.suffix.lower() != ".fus":
-                dest = dest.with_suffix(".fus")
-
-        assert dest is not None  # noqa: S101 — сужение типа Optional для mypy
-        try:
-            pack_staging_dir_to_fus(pending.staging_dir, dest)
-        except (OSError, ValueError) as exc:
-            log.opt(exception=True).bind(
-                staging_dir=str(pending.staging_dir),
-                target=str(dest),
-                error=repr(exc),
-            ).error("Failed to recover pending session to .fus")
-            QtWidgets.QMessageBox.critical(
-                self,
-                "Ошибка восстановления",
-                f"Не удалось восстановить измерение в файл '{dest}':\n{exc}",
-            )
-            return
-
-        log.bind(
-            staging_dir=str(pending.staging_dir),
-            target=str(dest),
-            sample=pending.sample,
-            rows=pending.row_count,
-        ).info("Recovered interrupted measurement to .fus")
-        remove_staging_dir(pending.staging_dir)
-        QtWidgets.QMessageBox.information(
-            self,
-            "Измерение восстановлено",
-            f"Данные успешно восстановлены и сохранены в файл:\n{dest}",
-        )
+            prompt_recover_session(self, item)
 
     def _connect_and_start_monitoring(self) -> None:
         self.acq_loop.stop_monitoring()
         if not self.hardware.connect_and_discover(mode=config.mode):
+            self._sync_connection_banner()
             QtWidgets.QMessageBox.warning(
                 self,
                 "Оборудование не найдено",
@@ -567,6 +319,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Проверьте питание модулей или включите тестовый режим в настройках.",
             )
             return
+        self._sync_connection_banner()
 
         try:
             mismatches = self.hardware.inspect_configurations(mode=config.mode)
@@ -626,6 +379,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         if self.session.recording_enabled:
             self.lbl_time.setText(_format_mm_ss(pt.rel_time_s))
+            self._refresh_recording_status()
 
         self.plot_panel.append_point(
             timestamp=sample.timestamp,
@@ -718,6 +472,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot_panel.set_recording_active(False)
         self.btn_rec_start.setEnabled(True)
         self.btn_rec_stop.setEnabled(False)
+        self._refresh_recording_status()
 
     def _on_start_recording_clicked(self) -> None:
         if self.session.reserved_path is None:
@@ -748,10 +503,32 @@ class MainWindow(QtWidgets.QMainWindow):
         ).info("Started measurement recording")
         self.btn_rec_start.setEnabled(False)
         self.btn_rec_stop.setEnabled(True)
+        self._refresh_recording_status()
 
     def _on_stop_recording_clicked(self) -> None:
         if not self.session.recording_enabled:
             return
+        pts = len(self.session.time_list)
+        if pts > 0:
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+            box.setWindowTitle("Завершение записи измерения")
+            box.setText(
+                f"Остановить запись образца «{self.session.sample}» "
+                f"(записано {pts} точек, {self.lbl_time.text()}) и сохранить файл .fus?"
+            )
+            btn_stop = box.addButton(
+                "Остановить и сохранить",
+                QtWidgets.QMessageBox.ButtonRole.AcceptRole,
+            )
+            btn_keep = box.addButton(
+                "Продолжить запись",
+                QtWidgets.QMessageBox.ButtonRole.RejectRole,
+            )
+            box.setDefaultButton(btn_keep)
+            box.exec()
+            if box.clickedButton() != btn_stop:
+                return
         self.session.stop_recording()
         dur_s = 0.0
         if self.session.time_list:
@@ -765,6 +542,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot_panel.set_recording_active(False)
         self.btn_rec_start.setEnabled(False)
         self.btn_rec_stop.setEnabled(False)
+        self._refresh_recording_status()
         self._save_recorded_session(notify_user=True)
 
     def _save_recorded_session(self, notify_user: bool = False) -> None:
@@ -813,6 +591,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
 
     def _open_config_dialog(self) -> None:
+        if not self._confirm_discard_or_save():
+            return
         prev_mode = config.mode
         dlg = ConfigDialog(parent=self)
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
@@ -853,6 +633,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._confirm_discard_or_save():
             event.ignore()
             return
+        self._startup_timer.stop()
         self.session.release_unused_reservation()
         self.acq_loop.stop_monitoring()
         self.hardware.bus.close()

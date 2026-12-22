@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
+from fusion_common import resolve_ui_icon
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from fusion_collection.config import config
@@ -66,6 +67,15 @@ class LivePlotPanel(QtWidgets.QWidget):
         self.cb_grid = QtWidgets.QCheckBox("Сетка")
         self.cb_grid.setChecked(False)
         ctrl_row.addWidget(self.cb_grid)
+        self.btn_autoscale = QtWidgets.QPushButton(
+            resolve_ui_icon(
+                QtGui.QIcon.ThemeIcon.ZoomFitBest,
+                QtWidgets.QStyle.StandardPixmap.SP_DialogResetButton,
+            ),
+            "Автомасштаб",
+        )
+        self.btn_autoscale.clicked.connect(self.autoscale)
+        ctrl_row.addWidget(self.btn_autoscale)
         ctrl_row.addStretch()
         self.lbl_coords = QtWidgets.QLabel("Курсор: —")
         self.lbl_coords.setStyleSheet("font-family: Consolas, monospace;")
@@ -83,6 +93,7 @@ class LivePlotPanel(QtWidgets.QWidget):
         assert p_item is not None  # noqa: S101 — сужение типа Optional для mypy
         self.main_plot = p_item
         self.main_plot.setLabel("bottom", "Время, мин")
+        self.legend = self.main_plot.addLegend(offset=(10, 10))
 
         # Правая ось Y1 (ЭДС, мВ)
         self.axis_emf = pg.AxisItem("right")
@@ -161,7 +172,33 @@ class LivePlotPanel(QtWidgets.QWidget):
         style_hints.colorSchemeChanged.connect(self._apply_color_scheme)
         self._apply_color_scheme(style_hints.colorScheme())
         self.apply_antialias(config.antialias)
+        self._sync_legend()
         self._sync_viewboxes()
+
+    def autoscale(self) -> None:
+        self.main_plot.enableAutoRange(enable=True)
+        self.vb_emf.enableAutoRange(enable=True)
+        self.vb_aux.enableAutoRange(enable=True)
+
+    def _sync_legend(self) -> None:
+        self.legend.clear()
+        items: tuple[tuple[pg.PlotDataItem, str], ...]
+        if self.mode == "vta":
+            items = (
+                (self.curve_temp, "Температура (°C)"),
+                (self.curve_emf1, "ЭДС (мВ)"),
+                (self.curve_out, "Выход печи (В)"),
+            )
+        else:
+            items = (
+                (self.curve_dta, "ДТА (мВ)"),
+                (self.curve_temp, "Температура (°C)"),
+                (self.curve_emf1, "ЭДС T1 (мВ)"),
+                (self.curve_emf2, "ЭДС T2 (мВ)"),
+            )
+        for curve, label in items:
+            if curve.isVisible():
+                self.legend.addItem(curve, label)
 
     def _on_mouse_moved(self, scene_pos: QtCore.QPointF) -> None:
         if not self.main_plot.vb.sceneBoundingRect().contains(scene_pos):
@@ -261,6 +298,7 @@ class LivePlotPanel(QtWidgets.QWidget):
 
         if primary_vis:
             self.main_plot.enableAutoRange(axis="x", enable=True)
+        self._sync_legend()
         self._refresh_curves()
 
     def _sync_x_range_if_primary_hidden(self, x_arr: np.ndarray) -> None:

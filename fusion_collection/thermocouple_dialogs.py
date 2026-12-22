@@ -5,9 +5,14 @@ from fusion_common import (
     PolynomialSensorModel,
     resolve_ui_icon,
 )
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from fusion_collection.calibration_manager import get_thermocouple_manager
+from fusion_collection.ui_helpers import (
+    configure_dialog_buttons,
+    confirm_delete_item,
+    parse_float_forgiving,
+)
 
 
 class ThermocoupleEditorDialog(QtWidgets.QDialog):
@@ -20,6 +25,7 @@ class ThermocoupleEditorDialog(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Редактор профиля термопары")
+        self.setWindowFlag(QtCore.Qt.WindowType.WindowCloseButtonHint, False)
         self.resize(520, 440)
         self.result_sensor: PolynomialSensorModel | None = None
 
@@ -79,6 +85,7 @@ class ThermocoupleEditorDialog(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.StandardButton.Ok
             | QtWidgets.QDialogButtonBox.StandardButton.Cancel
         )
+        configure_dialog_buttons(box, "Сохранить", "Отмена")
         box.accepted.connect(self._on_save)
         box.rejected.connect(self.reject)
         layout.addWidget(box)
@@ -103,7 +110,7 @@ class ThermocoupleEditorDialog(QtWidgets.QDialog):
             for row in range(self.table.rowCount()):
                 item = self.table.item(row, 0)
                 text = item.text().strip() if item else "0.0"
-                coeffs.append(float(text))
+                coeffs.append(parse_float_forgiving(text))
         except ValueError as exc:
             QtWidgets.QMessageBox.warning(
                 self, "Ошибка", f"Некорректное числовое значение коэффициента: {exc}"
@@ -131,6 +138,7 @@ class ThermocoupleManagerDialog(QtWidgets.QDialog):
 
         layout = QtWidgets.QHBoxLayout(self)
         self.list_widget = QtWidgets.QListWidget()
+        self.list_widget.itemDoubleClicked.connect(lambda _item: self._edit_selected())
         layout.addWidget(self.list_widget, 1)
 
         btn_col = QtWidgets.QVBoxLayout()
@@ -203,5 +211,12 @@ class ThermocoupleManagerDialog(QtWidgets.QDialog):
         if not items:
             return
         first_item, *_ = items
-        self.mgr.delete_sensor(first_item.text())
+        name = first_item.text()
+        if not confirm_delete_item(
+            self,
+            "Удаление профиля термопары",
+            f"Удалить профиль термопары «{name}» с диска?",
+        ):
+            return
+        self.mgr.delete_sensor(name)
         self._refresh()

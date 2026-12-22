@@ -37,6 +37,7 @@ class Config(BaseModel):
     default_speed: int = 5
     last_save_measurement_index: int = 1
     last_save_dir: Path = Field(default_factory=Path.cwd)
+    last_cal_dir: str = ""
 
     @field_serializer("last_save_dir")
     def serialize_path(self, value: Path) -> str:

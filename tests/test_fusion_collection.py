@@ -35,6 +35,8 @@ from fusion_collection.session import MeasurementSession
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from PySide6.QtWidgets import QApplication
+
 
 def test_adam4011_config_validation() -> None:
     valid_cfg = Adam4011Config.from_str("!01010680")
@@ -134,15 +136,11 @@ def test_vta_and_dta_sessions_save_to_fus(tmp_path: Path) -> None:
     assert dta_desc.metadata.get("exo_up") is True
 
 
-def test_main_window_mode_switch_does_not_duplicate_menus() -> None:
-    import sys
-
-    from PySide6.QtWidgets import QApplication
-
+def test_main_window_mode_switch_does_not_duplicate_menus(qapp: QApplication) -> None:
     from fusion_collection.config import config
     from fusion_collection.main_window import MainWindow
 
-    _app = QApplication.instance() or QApplication(sys.argv)
+    assert qapp is not None
     prev_test_mode = config.is_test_mode
     prev_mode = config.mode
     config.is_test_mode = True
@@ -172,6 +170,7 @@ def test_main_window_mode_switch_does_not_duplicate_menus() -> None:
         finally:
             win.acq_loop.stop_monitoring()
             win.close()
+            win.deleteLater()
     finally:
         config.is_test_mode = prev_test_mode
         config.mode = prev_mode
@@ -314,15 +313,13 @@ def test_open_thermocouple_warning_text_and_log_debounce() -> None:
     ]
 
 
-def test_main_window_displays_error_for_open_thermocouple_fields() -> None:
-    import sys
-
-    from PySide6.QtWidgets import QApplication
-
+def test_main_window_displays_error_for_open_thermocouple_fields(
+    qapp: QApplication,
+) -> None:
     from fusion_collection.config import config
     from fusion_collection.main_window import MainWindow
 
-    _app = QApplication.instance() or QApplication(sys.argv)
+    assert qapp is not None
     prev_test_mode = config.is_test_mode
     prev_mode = config.mode
     config.is_test_mode = True
@@ -398,6 +395,114 @@ def test_main_window_displays_error_for_open_thermocouple_fields() -> None:
         finally:
             win.acq_loop.stop_monitoring()
             win.close()
+            win.deleteLater()
     finally:
+        config.is_test_mode = prev_test_mode
+        config.mode = prev_mode
+
+
+def test_ui_ux_dialogs_forgiving_parse_and_safety_guards(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialogButtonBox, QMessageBox
+
+    from fusion_collection.calibration_dialogs import CalibrationEditorDialog
+    from fusion_collection.config import config
+    from fusion_collection.dialogs import ConfigDialog, NewMeasurementDialog
+    from fusion_collection.main_window import MainWindow
+    from fusion_collection.ui_helpers import parse_float_forgiving
+
+    assert qapp is not None
+    assert parse_float_forgiving(" 156,61 ") == pytest.approx(156.61)
+    assert parse_float_forgiving("231.92") == pytest.approx(231.92)
+    with pytest.raises(ValueError, match="Некорректное число"):
+        parse_float_forgiving("abc")
+
+    cfg_dlg = ConfigDialog()
+    try:
+        assert not (cfg_dlg.windowFlags() & Qt.WindowType.WindowCloseButtonHint)
+        assert "ВТА" in cfg_dlg.cb_mode.itemText(0)
+        assert "ДТА" in cfg_dlg.cb_mode.itemText(1)
+        box = cfg_dlg.findChild(QDialogButtonBox)
+        assert box is not None
+        ok_b = box.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok_b is not None
+        assert ok_b.text() == "Сохранить"
+    finally:
+        cfg_dlg.close()
+        cfg_dlg.deleteLater()
+
+    cal_dlg = CalibrationEditorDialog()
+    try:
+        assert "Линейная" in [
+            cal_dlg.cb_type.itemText(i) for i in range(cal_dlg.cb_type.count())
+        ]
+    finally:
+        cal_dlg.close()
+        cal_dlg.deleteLater()
+
+    new_dlg = NewMeasurementDialog()
+    try:
+        new_dlg.chk_cal.setChecked(False)
+        assert not new_dlg.cb_cal.isEnabled()
+    finally:
+        new_dlg.close()
+        new_dlg.deleteLater()
+
+    prev_test_mode = config.is_test_mode
+    prev_mode = config.mode
+    config.is_test_mode = True
+    config.mode = StandMode.VTA
+    win = MainWindow()
+    try:
+        assert win.lbl_warning.wordWrap()
+        assert win.main_splitter.count() == 2
+        assert win.btn_new_measurement.isEnabled()
+        assert win.plot_panel.btn_autoscale.isEnabled()
+        assert len(win.plot_panel.legend.items) == 3
+        assert bool(
+            win.lbl_temp.textInteractionFlags()
+            & Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+
+        # Пауза ВТА реально останавливает развёртку (heater.enabled = False)
+        win._start_heater_ramp()
+        assert win.acq_loop.heater.enabled is True
+        win.acq_loop.heater.output_v = 2.5
+        win._pause_heater_ramp()
+        assert win.acq_loop.heater.enabled is False
+        assert win.acq_loop.heater.output_v == pytest.approx(2.5)
+        assert "Пауза" in win.lbl_heat_status.text()
+
+        # Отмена подтверждения сброса сохраняет напряжение печи
+        monkeypatch.setattr(QMessageBox, "exec", lambda _self: 0)
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: None)
+        win._reset_heater()
+        assert win.acq_loop.heater.output_v == pytest.approx(2.5)
+
+        # Защита от потери записи при отмене в _open_config_dialog и при отмене «Стоп записи»
+        win.session.start_recording()
+        win.session.append_sample(
+            LiveSample(timestamp=1.0, mode=StandMode.VTA, emf_1_mv=2.0)
+        )
+        assert win.session.has_unsaved_data
+        monkeypatch.setattr(
+            QMessageBox,
+            "question",
+            lambda *_a, **_kw: QMessageBox.StandardButton.Cancel,
+        )
+        win._open_config_dialog()
+        assert win.session.recording_enabled is True
+        assert len(win.session.time_list) == 1
+
+        win._on_stop_recording_clicked()
+        assert win.session.recording_enabled is True
+        win.session.discard_recording()
+    finally:
+        win.acq_loop.stop_monitoring()
+        win.close()
+        win.deleteLater()
         config.is_test_mode = prev_test_mode
         config.mode = prev_mode
