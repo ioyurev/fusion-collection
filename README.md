@@ -29,12 +29,19 @@
 
 ## Документация и теоретические основы
 
-Подробное руководство пользователя и теоретическое описание методов доступно в каталоге [`fusion_collection/docs/`](fusion_collection/docs/01_overview_and_modes.md) и внутри самой программы по клавише `F1` (**Справка → Руководство пользователя (F1)**):
-- [1. Назначение и режимы работы стенда (ВТА и ДТА)](fusion_collection/docs/01_overview_and_modes.md)
-- [2. Модули ADAM-4000, протокол RS-485 и безопасность печи](fusion_collection/docs/02_hardware_adam.md)
-- [3. Термометрия ГОСТ Р 8.585-2001 и компенсация холодного спая](fusion_collection/docs/03_thermometry_gost.md)
-- [4. Калибровка температурной шкалы по реперам МТШ-90 / ICTAC](fusion_collection/docs/04_calibration_its90.md)
-- [5. Проведение измерения, контроль скорости dT/dt и паспорт SCRAM](fusion_collection/docs/05_measurement_and_scram.md)
+Подробное руководство пользователя доступно в каталоге [`fusion_collection/docs/`](fusion_collection/docs/01_getting_started.md) и внутри самой программы по клавише `F1` (**Справка → Руководство пользователя (F1)**).
+
+**Задачные инструкции:**
+
+- [1. Начало работы с Fusion Collection](fusion_collection/docs/01_getting_started.md)
+- [2. Как подключить и проверить модули ADAM-4000](fusion_collection/docs/02_hardware_setup.md)
+- [3. Как выбрать термопару и откалибровать температуру](fusion_collection/docs/03_thermocouples_and_calibration.md)
+- [4. Как провести измерение и управлять нагревом печи](fusion_collection/docs/04_running_measurement.md)
+
+**Решение проблем и теория:**
+
+- [5. Решение частых проблем](fusion_collection/docs/05_troubleshooting.md)
+- [6. Справочник методик, ГОСТ Р 8.585-2001, МТШ-90 и формул](fusion_collection/docs/06_theory_reference.md)
 
 ## Цитирование
 
