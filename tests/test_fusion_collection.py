@@ -404,6 +404,7 @@ def test_main_window_displays_error_for_open_thermocouple_fields(
 def test_ui_ux_dialogs_forgiving_parse_and_safety_guards(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
+    fail_on_unhandled_qt_exception: list[str],
 ) -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QDialogButtonBox, QMessageBox
@@ -500,6 +501,7 @@ def test_ui_ux_dialogs_forgiving_parse_and_safety_guards(
         win._on_stop_recording_clicked()
         assert win.session.recording_enabled is True
         win.session.discard_recording()
+        assert fail_on_unhandled_qt_exception == []
     finally:
         win.acq_loop.stop_monitoring()
         win.close()
