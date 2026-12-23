@@ -1,6 +1,6 @@
 [project]
 name = "fusion-collection"
-version = "0.3.2"
+version = "0.4.0"
 description = "Единое приложение сбора данных термического анализа (ВТА и ДТА) и управления нагревом"
 authors = [{ name = "Ilya O. Yurev", email = "i.o.yurev@yandex.ru" }]
 license = { text = "GPL-3.0-or-later" }
@@ -11,8 +11,6 @@ dependencies = [
     "loguru>=0.7.3",
     "numpy>=2.2.0",
     "pydantic>=2.11.0",
-    "pyopengl>=3.1.9",
-    "pyopengl-accelerate>=3.1.9",
     "pyqtgraph>=0.13.7",
     "pyserial>=3.5",
     "pyside6>=6.9.0",
@@ -100,3 +98,7 @@ ignore = [
 
 [tool.ruff.lint.flake8-type-checking]
 runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
+[tool.deptry.package_module_name_map]
+pyserial = "serial"
+pyside6 = "PySide6"
