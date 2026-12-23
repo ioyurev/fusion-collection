@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from fusion_common import (
     AdditivePolynomialCalibration,
     CalibrationSpec,
@@ -13,6 +11,7 @@ from fusion_common import (
 from loguru import logger as log
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from fusion_collection import session_controller as sessions
 from fusion_collection.acquisition import AcquisitionLoop, LiveSample
 from fusion_collection.calibration_dialogs import CalibrationManagerDialog
 from fusion_collection.calibration_manager import (
@@ -23,15 +22,9 @@ from fusion_collection.config import CONFIG_PATH, config
 from fusion_collection.dialogs import (
     ConfigDialog,
     ModuleConfigWarningDialog,
-    NewMeasurementDialog,
-    prompt_recover_session,
 )
 from fusion_collection.hardware import HardwareManager
 from fusion_collection.main_window_ui import MainWindowUi
-from fusion_collection.recovery import (
-    find_pending_sessions,
-    prune_invalid_sessions,
-)
 from fusion_collection.session import MeasurementSession
 from fusion_collection.thermocouple_dialogs import ThermocoupleManagerDialog
 from fusion_collection.ui_helpers import CALIBRATION_TYPE_LABELS
@@ -302,11 +295,7 @@ class MainWindow(MainWindowUi):
         self._connect_and_start_monitoring()
 
     def _check_pending_recovery(self) -> None:
-        active_dir = self.session.active_staging_dir
-        prune_invalid_sessions(active_dir=active_dir)
-        pending_items = find_pending_sessions(active_dir=active_dir)
-        for item in pending_items:
-            prompt_recover_session(self, item)
+        sessions.check_pending_recovery(self)
 
     def _connect_and_start_monitoring(self) -> None:
         self.acq_loop.stop_monitoring()
@@ -395,200 +384,16 @@ class MainWindow(MainWindowUi):
         self.lbl_warning.show()
 
     def _confirm_discard_or_save(self) -> bool:
-        if not self.session.has_unsaved_data:
-            return True
-        ans = QtWidgets.QMessageBox.question(
-            self,
-            "Несохранённое измерение",
-            "В текущей сессии есть несохранённые данные измерения.\n"
-            "Сохранить их в файл .fus перед продолжением?",
-            QtWidgets.QMessageBox.StandardButton.Save
-            | QtWidgets.QMessageBox.StandardButton.Discard
-            | QtWidgets.QMessageBox.StandardButton.Cancel,
-            QtWidgets.QMessageBox.StandardButton.Save,
-        )
-        if ans == QtWidgets.QMessageBox.StandardButton.Cancel:
-            return False
-        if ans == QtWidgets.QMessageBox.StandardButton.Save:
-            self.session.stop_recording()
-            self._save_recorded_session()
-            return not self.session.has_unsaved_data
-        if ans == QtWidgets.QMessageBox.StandardButton.Discard:
-            self.session.discard_recording()
-        return True
+        return sessions.confirm_discard_or_save(self)
 
     def _start_new_measurement_dialog(self) -> None:
-        if not self._confirm_discard_or_save():
-            return
-        dlg = NewMeasurementDialog(parent=self)
-        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
-            return
-        self.session.release_unused_reservation()
-        mass_val = float(dlg.sb_mass.value())
-        self.session = self._create_monitoring_session(
-            sample=dlg.le_sample.text().strip(),
-            operator=dlg.le_operator.text().strip(),
-            comment=dlg.txt_comment.toPlainText().strip(),
-            sample_mass_mg=mass_val if mass_val > 0.0 else None,
-            crucible=dlg.le_crucible.text().strip(),
-            atmosphere=dlg.le_atmosphere.text().strip(),
-        )
-        target_path = Path(dlg.le_filepath.text().strip())
-        try:
-            self.session.reserve_file(target_path)
-        except OSError as exc:
-            log.opt(exception=True).bind(path=str(target_path), error=repr(exc)).error(
-                "Failed to reserve measurement file (.fus)"
-            )
-            QtWidgets.QMessageBox.critical(
-                self,
-                "Ошибка резервирования файла",
-                f"Не удалось создать и заблокировать файл '{target_path}':\n{exc}",
-            )
-            return
-        log.bind(
-            mode=str(self.session.mode),
-            sample=self.session.sample,
-            operator=self.session.operator,
-            sample_mass_mg=self.session.sample_mass_mg,
-            crucible=self.session.crucible,
-            atmosphere=self.session.atmosphere,
-            sensor_t1=(self.session.sensor_t1.name if self.session.sensor_t1 else None),
-            sensor_t2=(self.session.sensor_t2.name if self.session.sensor_t2 else None),
-            calibration=(
-                self.session.calibration_t1.name
-                if self.session.calibration_t1
-                else None
-            ),
-            reserved_path=str(target_path),
-            comment=self.session.comment,
-        ).info("Created and reserved new measurement session (.fus)")
-        self.lbl_sample.setText(f"<b>{self.session.sample}</b>")
-        self._update_file_link_label()
-        self.lbl_operator.setText(self.session.operator)
-        self._update_calibration_labels()
-        self.lbl_time.setText("00:00")
-        self.plot_panel.clear()
-        self.plot_panel.set_recording_active(False)
-        self.btn_rec_start.setEnabled(True)
-        self.btn_rec_stop.setEnabled(False)
-        self._refresh_recording_status()
+        sessions.start_new_measurement_dialog(self)
 
     def _on_start_recording_clicked(self) -> None:
-        if self.session.reserved_path is None:
-            return
-        try:
-            cjc_val = self.acq_loop.refresh_cjc_once()
-            self.session.update_cjc(cjc_val)
-        except Exception as exc:  # noqa: BLE001
-            log.opt(exception=True).bind(error=repr(exc)).error(
-                "Aborting measurement recording start due to CJC read failure"
-            )
-            QtWidgets.QMessageBox.critical(
-                self,
-                "Ошибка измерения холодного спая (CJC)",
-                f"Не удалось считать температуру холодного спая ($AA3):\n{exc}\n\n"
-                "Запись измерения отменена.",
-            )
-            return
-        self.plot_panel.clear()
-        self.plot_panel.set_recording_active(True)
-        self.session.start_recording()
-        log.bind(
-            mode=str(self.session.mode),
-            sample=self.session.sample,
-            reserved_path=str(self.session.reserved_path),
-            cjc_temp_c=self.session.cjc_t1.temperature,
-            e_cold_mv=self.session.cjc_t1.e_cold,
-        ).info("Started measurement recording")
-        self.btn_rec_start.setEnabled(False)
-        self.btn_rec_stop.setEnabled(True)
-        self._refresh_recording_status()
+        sessions.start_recording_clicked(self)
 
     def _on_stop_recording_clicked(self) -> None:
-        if not self.session.recording_enabled:
-            return
-        pts = len(self.session.time_list)
-        if pts > 0:
-            box = QtWidgets.QMessageBox(self)
-            box.setIcon(QtWidgets.QMessageBox.Icon.Question)
-            box.setWindowTitle("Завершение записи измерения")
-            box.setText(
-                f"Остановить запись образца «{self.session.sample}» "
-                f"(записано {pts} точек, {self.lbl_time.text()}) и сохранить файл .fus?"
-            )
-            btn_stop = box.addButton(
-                "Остановить и сохранить",
-                QtWidgets.QMessageBox.ButtonRole.AcceptRole,
-            )
-            btn_keep = box.addButton(
-                "Продолжить запись",
-                QtWidgets.QMessageBox.ButtonRole.RejectRole,
-            )
-            box.setDefaultButton(btn_keep)
-            box.exec()
-            if box.clickedButton() != btn_stop:
-                return
-        self.session.stop_recording()
-        dur_s = 0.0
-        if self.session.time_list:
-            *_, dur_s = self.session.time_list
-        log.bind(
-            mode=str(self.session.mode),
-            sample=self.session.sample,
-            points=len(self.session.time_list),
-            duration_sec=dur_s,
-        ).info("Stopped measurement recording")
-        self.plot_panel.set_recording_active(False)
-        self.btn_rec_start.setEnabled(False)
-        self.btn_rec_stop.setEnabled(False)
-        self._refresh_recording_status()
-        self._save_recorded_session(notify_user=True)
-
-    def _save_recorded_session(self, notify_user: bool = False) -> None:
-        if not self.session.time_list:
-            if notify_user:
-                QtWidgets.QMessageBox.warning(
-                    self,
-                    "Запись остановлена",
-                    "Запись остановлена, но ни одной точки не было накоплено.",
-                )
-            return
-        if self.session.recording_enabled:
-            self.session.stop_recording()
-            self.plot_panel.set_recording_active(False)
-            self.btn_rec_stop.setEnabled(False)
-        try:
-            locked_saved = self.session.finalize_locked_file()
-            if locked_saved is not None:
-                dur_s = 0.0
-                if self.session.time_list:
-                    *_, dur_s = self.session.time_list
-                log.bind(
-                    path=str(locked_saved),
-                    sample=self.session.sample,
-                    points=len(self.session.time_list),
-                    duration_sec=dur_s,
-                ).info("Saved measurement file (.fus)")
-                config.last_save_measurement_index += 1
-                config.last_save_dir = locked_saved.parent
-                config.update()
-                if notify_user:
-                    QtWidgets.QMessageBox.information(
-                        self,
-                        "Измерение сохранено",
-                        f"Запись завершена.\nДанные успешно сохранены в файл:\n{locked_saved}",
-                    )
-        except (OSError, ValueError) as exc:
-            log.opt(exception=True).bind(
-                path=str(self.session.reserved_path), error=repr(exc)
-            ).error("Failed to save measurement")
-            if notify_user:
-                QtWidgets.QMessageBox.critical(
-                    self,
-                    "Ошибка сохранения измерения",
-                    f"Не удалось сохранить данные измерения в файл:\n{exc}",
-                )
+        sessions.stop_recording_clicked(self)
 
     def _open_config_dialog(self) -> None:
         if not self._confirm_discard_or_save():
